@@ -8,7 +8,7 @@ This repository contains the architectural specification and proof-of-concept co
 
 ## 📄 The Whitepaper
 The complete mathematical formulation, lock-free concurrency proofs, and architectural blueprints are available in the preprint:
-> **[Read the CMP Whitepaper (PDF)](./paper/Continuous_Memory_Projection.pdf)**
+> **[Read the CMP Whitepaper (PDF)](./paper/Continuous%20Memory%20Projection.pdf)**
 
 ## 🛠️ Core Components
 The architecture is built on three axes (source code available in /src):
