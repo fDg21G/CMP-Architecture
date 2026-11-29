@@ -1,0 +1,8 @@
+torch>=2.1.0
+numpy>=1.24.0
+scipy>=1.10.0
+transformers>=4.44.0
+accelerate>=0.30.0
+safetensors>=0.4.0
+gymnasium[mujoco]>=1.0.0
+mujoco>=3.1.0
