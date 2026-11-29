@@ -435,3 +435,4 @@ class CMPCompositeLoss(nn.Module):
             + self.lam_contrast * l_contrast
             + self.lam_slot * l_slot
         )
+
