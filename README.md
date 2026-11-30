@@ -149,4 +149,36 @@ python scripts/generate_figures.py
 ### 4. Re-Run Full 10-Seed GPU Benchmarks
 ```bash
 # Axis 2: 10-seed encoder ablation (Linear vs. Cayley vs. Sparse/Dense EGNN) + Morton scaling
-python experiments/run_encoder_benchmark.py --seeds 1
+python experiments/run_encoder_benchmark.py --seeds 10
+
+# Axis 3 (Secondary): 10-seed Qwen2.5-0.5B multi-baseline + WikiText-2 PPL + E2E timing
+python experiments/run_lrp_kv_05b.py
+
+# Axis 3 (Primary, requires >= 24 GB VRAM; benchmarked on A100-SXM4-40GB):
+python experiments/run_lrp_kv_7b.py
+```
+
+---
+
+## Scope & Limitations
+
+All dynamics in this repository are simulated; physical robotic hardware and closed-loop control over delayed streams are not evaluated here and remain active directions for future work. `TBAR` currently targets a single-writer/single-reader (SPSC) topology. At 7B scale, CMP's statistically significant OOD advantage over Norm-Matched Prefix (`p = 0.00586`) is established on one physical regime shift ($G = 1.0 \to 1.35$), and the 28-layer routing profile is reported as a single-seed mechanistic observation rather than a controlled causal ablation.
+
+---
+
+## Citation
+
+```bibtex
+@article{rharbi2026cmp,
+  title   = {Continuous Memory Projection: Depth-Selective Logit-Routed KV Grounding for Frozen Language Models},
+  author  = {Rharbi, Houssam},
+  year    = {2026},
+  url     = {[https://github.com/fDg21G/CMP-Architecture](https://github.com/fDg21G/CMP-Architecture)}
+}
+```
+
+---
+
+## License & Acknowledgments
+
+Released under the [MIT License](LICENSE). All raw experimental JSON logs are archived under `results/` for full auditability. Grateful thanks to the open-source scientific computing community for the foundational tools enabling this work, and enduring gratitude to Marwa for inspiring the journey behind it.
