@@ -124,23 +124,20 @@ Evaluated on 120 held-out `WikiText-2` test passages (`13,438` tokens) and 150 `
 ```text
 CMP-Architecture/
 ├── tbar/
-│   ├── tbar.hpp                      # Axis 1: Page-aligned SPSC atomic ring & SeqLock guard (C++17)
-│   └── stress_test.cpp               # 10^6 cross-thread contention & torn-read verification harness
+│   ├── tbar.hpp                 # Axis 1: Page-aligned SPSC atomic ring & SeqLock guard (C++17)
+│   └── stress_test.cpp          # 10^6 cross-thread contention & torn-read harness
 ├── cmp/
 │   ├── __init__.py
-│   ├── yoshida.py                    # 4th-order Yoshida symplectic integrator, RK4, Hamiltonian audit
-│   ├── se_ppe.py                     # Axis 2: SE-PPE, CayleySp(2m,R) coupling, ArticulatedCayleyEncoder
-│   └── lrp_kv.py                     # Axis 3: GQA KV adapter, pre-RoPE attention, LRP-KV, Late-Layer CMP
+│   ├── yoshida.py               # 4th-order Yoshida symplectic integrator, RK4, Hamiltonian
+│   ├── se_ppe.py                # Axis 2: SE-PPE, Cayley Sp(2m, R) coupling, ArticulatedCayleyEncoder
+│   └── lrp_kv.py                # Axis 3: GQA KV adapter, pre-RoPE attention, LRP-KV, Late-Layer CMP
 ├── scripts/
-│   └── verify_symplectic.py          # Section 9.8 numerical verification (Yoshida-4 & Cayley defect)
-├── results/
-│   ├── cmp_invention_a100.json       # 7B mechanistic probe, 28L routing profile, 0.5B Late-Layer NLP audit
-│   ├── hopper_v5_exact.json          # Unified MuJoCo Hopper-v5 5-seed evaluation
-│   └── cmp_q1_final_7b_closure.json  # 10-seed Qwen2.5-7B statistical closure & 7B 60 Hz interface timing
+│   ├── verify_symplectic.py     # Section 9.8 numerical verification (Yoshida-4 & Cayley defect)
+│   └── bench_interface.py       # Section 9.5 GPU latency benchmark (0.5B 24L & 7B 28L/14L)
 ├── requirements.txt
+├── LICENSE
 └── README.md
 ```
-
 ---
 
 ## Installation & Verification
