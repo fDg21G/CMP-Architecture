@@ -1,0 +1,6 @@
+torch>=2.4
+transformers>=4.46
+datasets>=3.0
+scipy>=1.13
+numpy>=1.26
+gymnasium[mujoco]>=1.0
