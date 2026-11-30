@@ -1,31 +1,121 @@
+<div align="center">
+
 # Continuous Memory Projection (CMP)
 
-**Zero-Copy Spatial Grounding of Large Language Models via Symplectic Cross-Attention**
+### Zero-Copy Spatial Grounding of Large Language Models via Symplectic Encoding and Logit-Routed KV Injection
 
-[![Paper](https://img.shields.io/badge/Paper-PDF-b31b1b?style=flat-square)](CMP_Research_Paper.pdf)
-[![C++17](https://img.shields.io/badge/Systems-C%2B%2B17-00599C?style=flat-square)](src/tbar_stress.cpp)
-[![PyTorch](https://img.shields.io/badge/PyTorch-CUDA-EE4C2C?style=flat-square)](src/cmp_architecture.py)
-[![MuJoCo](https://img.shields.io/badge/Physics-MuJoCo%20v5-2E8B57?style=flat-square)](benchmarks/run_frozen_qwen_suite.py)
-[![License: MIT](https://img.shields.io/badge/License-MIT-4c1?style=flat-square)](LICENSE)
+**Houssam Rharbi**  
+*CPGE Al Khansaa, Casablanca, Morocco*
 
-Official C++17 and PyTorch reference implementation for:
+[![Standard](https://img.shields.io/badge/C%2B%2B-17-1f2937.svg?style=flat-square)](tbar/)
+[![Framework](https://img.shields.io/badge/PyTorch-2.4%2B-1f2937.svg?style=flat-square)](cmp/)
+[![Architecture](https://img.shields.io/badge/Backbones-Qwen2.5%20%7C%20TinyLlama-374151.svg?style=flat-square)](#empirical-summary)
+[![License](https://img.shields.io/badge/License-MIT-4b5563.svg?style=flat-square)](#license)
 
-> **Continuous Memory Projection: Zero-Copy Spatial Grounding of Large Language Models via Symplectic Cross-Attention**  
-> Houssam Rharbi — *CPGE Al Khansaa, Morocco*
+</div>
 
 ---
 
-## Overview
+## Abstract
 
-Grounding autoregressive language models in high-frequency continuous simulations (e.g., 60 Hz dynamical systems) via text serialization (`state -> string -> tokens -> embeddings`) introduces three coupled bottlenecks—the **Serialization Trap**: loss of phase-space metric structure, loss of integration causality, and serialization latency exceeding a 16.67 ms physics tick.
+Autoregressive language models perceive continuous physical systems through a single, lossy bottleneck: textual serialization. When the underlying world is a 60 Hz dynamical integrator ($S_t \in \mathbb{R}^{N \times 6}$), formatting state into strings and tokens destroys phase-space metric topology, severs integration causality, and violates hard real-time latency budgets—a failure mode we term the **Serialization Trap**.
 
-**Continuous Memory Projection (CMP)** replaces text serialization with a three-axis data-flow pipeline:
+**Continuous Memory Projection (CMP)** eliminates tokenization from the physics-to-language pathway through a strict three-axis data-flow architecture:
 
-$$S_t \xrightarrow{\text{TBAR (Axis 1)}} \hat{S}_t \xrightarrow{\Phi\text{ (Axis 2, PPE)}} Z_t \in \mathbb{R}^{K \times d} \xrightarrow{\text{Layer-Wise GQA KV (Axis 3)}} \text{Frozen LLM}$$
+```text
+  Yoshida-4 Engine (60 Hz)
+            │  S_t ∈ R^(N × 6)
+            ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  AXIS 1 · TBAR   Page-aligned (4096 B) triple-buffered SPSC ring    │
+  │                  Wait-free O(1) atomic handoff (0.155 µs on T4)     │
+  └─────────────────────────────────────────────────────────────────────┘
+            │  zero-copy slot view
+            ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  AXIS 2 · SE-PPE Exact E(3)-invariant features · O(N·k) force graph │
+  │                  Local Cayley coupling M ∈ Sp(2m, R) · QK-Norm      │
+  └─────────────────────────────────────────────────────────────────────┘
+            │  Z_t ∈ R^(K × d),  K ≪ N
+            ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  AXIS 3 · LRP-KV Per-layer GQA KV injection (ℓ ∈ L_phys)            │
+  │                  Pre-RoPE physics queries · logit shift +log ρ_i^ℓ  │
+  │                  Depth-Selective Late-Layer option (ℓ ≥ Λ / 2)      │
+  └─────────────────────────────────────────────────────────────────────┘
+            │  frozen LLM weights (0.5B – 7B)
+            ▼
+     Grounded Generation  &  Preserved General-Domain Language
+```
 
-- **Axis 1 — Triple-Buffered Atomic Ring (`TBAR`):** A 4096-byte page-aligned, single-writer/single-reader (SPSC) atomic ring gated on fourth-order Yoshida commit boundaries, providing reader-side zero-copy acquisition via an atomic index exchange with C++17 SeqLock fences (Lemmas 1–2).
-- **Axis 2 — Physical Projection Encoder (`PPE`):** Compresses $N$-body phase space into $K \ll N$ latent slots via a Cayley-parameterized local symplectic coupling matrix $M = (I - X)^{-1}(I + X) \in Sp(2m, \mathbb{R})$ (Proposition 1) and $O(N \cdot k)$ sparse top-$k$ force-biased attention with QK-normalization on an unnormalized value path. No hand-crafted target-correlated global statistics are supplied.
-- **Axis 3 — Layer-Wise GQA KV-Prefix Injection:** Projects $Z_t$ independently into each frozen decoder layer's Grouped Query Attention (GQA) Key/Value space (Proposition 2) using per-head Key LayerNorm, cold-start value gating $\sigma(\eta^{(\ell)})$, Null-RoPE ($\theta = 0$), amortized $O(K)$ mid-generation KV-cache refresh, and exact text-turn slot masking (`attention_mask[:, :K] = 0`).
+---
+
+## Core Architectural Contributions
+
+1. **Wait-Free Real-Time Memory Substrate (`TBAR`, Axis 1).**  
+   Every buffer slot is padded and aligned to an integer multiple of the 4096 B host page size (`102,400 B` per slot at $N=4096$) for external GPU zero-copy import. State publication is gated strictly on fourth-order Yoshida symplectic commit boundaries, with a three-slot permutation invariant guaranteeing race-free, wait-free $O(1)$ reader handoff alongside an epoch SeqLock as defense in depth.
+
+2. **Symmetry-Aware Physical Projection Encoder (`SE-PPE`, Axis 2).**  
+   Compresses $N$-body phase space into $K \ll N$ permutation- and $E(3)$-invariant latent slots over a sparse top-$k$ force graph ($k=32$, reducing graph memory at $N=4096$ from `192 MB` to `1.00 MB`). Body features pass through an exact local symplectic linear map $M = (I - X)^{-1}(I + X) \in Sp(2m, \mathbb{R})$ with $X = \Omega S$ ($S = S^\top$), followed by QK-normalized sparse attention that leaves the value path unnormalized to preserve physical scale.
+
+3. **Logit-Routed Partitioned Attention & Late-Layer Grounding (`LRP-KV`, Axis 3).**  
+   Projects slots directly into each injected layer's Grouped Query Attention (GQA) Key/Value space using pre-RoPE queries against unrotated physical keys, bypassing frozen natural-language FFNs. A lightweight linear router adds $\log \rho_i^{(\ell)}$ exclusively to physics logits under one-sided sparsity regularization—receiving no positive supervision on physics tokens. Because routing specializes sharply with depth (up to **$1{,}188\times$** on `Qwen2.5-7B`), **Depth-Selective Late-Layer CMP** restricts injection to the upper half of the decoder ($\ell \ge \Lambda/2$), leaving early syntactic layers on native FlashAttention.
+
+---
+
+## Empirical Summary
+
+### 1. Scaling Divergence Across Frozen Backbones ($N$-Body OOD Prediction)
+
+Trained at matched parameter budgets on frozen backbones (`bfloat16` on A100 for 7B; `float16` on T4 for 0.5B–1.5B). Lower OOD MSE is better; strict accuracy chance level is `10%`.
+
+| Method | Qwen2.5-0.5B (5 seeds) | TinyLlama-1.1B (5 seeds) | Qwen2.5-1.5B (5 seeds) | Qwen2.5-7B OOD MSE ↓ | Qwen2.5-7B ID Acc (%) ↑ |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **CMP (All Layers)** | $0.0223 \pm 0.0245$ | $0.0156 \pm 0.0099$ | **$0.0179 \pm 0.0110$** | **$0.0118 \pm 0.0084$** *(10 seeds, 1.89M)* | **$70.13 \pm 4.50$** |
+| **Late-Layer CMP (`L14–27`)** | — | — | — | $0.0420 \pm 0.0653$ *(10 seeds, 964K, $-49\%$)* | $68.50 \pm 5.10$ |
+| **Prefix Injection (LLaVA-style)** | $0.0194 \pm 0.0185$ | $0.0148 \pm 0.0109$ | $0.0235 \pm 0.0153$ | $0.0246 \pm 0.0268$ *(10 seeds, 1.90M)* | $61.19 \pm 15.84$ |
+| **Flamingo Cross-Attn** | $0.1724 \pm 0.0786$ | $0.0461 \pm 0.0488$ | $0.1021 \pm 0.1002$ | $0.1195 \pm 0.0788$ *(5 seeds, 1.87M)* | $64.25 \pm 4.26$ |
+| **Serialized Text + LoRA** | $0.0360 \pm 0.0150$ | — | — | — | *(0.5B ID: $9.75\%$ vs. $73.25\%$ CMP)* |
+
+* **Statistical transparency (7B, 10 seeds):** All-layer CMP lowers mean OOD MSE by **$2.1\times$** over prefix injection ($0.0118$ vs. $0.0246$) and reduces in-distribution accuracy variance by **$12.4\times$** ($4.50^2$ vs. $15.84^2$). Because prefix performance is highly bimodal across seeds, the paired Wilcoxon signed-rank test remains marginal ($p = 0.080$ one-sided, $p = 0.160$ two-sided; not significant at $\alpha = 0.05$). Against the 5-seed Flamingo baseline, CMP lowers mean OOD error by **$10.1\times$** (original 5-seed Mann-Whitney $p = 0.00794$).
+* **Mechanistic diagnosis:** Layer-wise hidden-state audits on `Qwen2.5-7B` reveal that prefix pseudo-tokens undergo a **$67.92\times$ norm shock** relative to native text states at layer 0 (decaying to $2.71\times$ at `L7` and $0.92\times$ at `L28`) while inter-slot cosine similarity stays collapsed within **$0.952\text{–}0.995$** across all 28 layers.
+* **Depth-selective trade-off:** On `Qwen2.5-7B`, Late-Layer CMP retains in-distribution stability ($68.50 \pm 5.10\%$) at half the parameters and physical KV memory, but exhibits sensitivity to outlier seeds out of distribution ($0.0420 \pm 0.0653$). All-layer injection is preferred when maximum 7B OOD robustness is required.
+
+---
+
+### 2. Language Preservation & Cache Staleness (`Qwen2.5-0.5B`, Active Slots, No Mask)
+
+Evaluated on 120 held-out `WikiText-2` test passages (`13,438` tokens) and 150 `ARC-Easy` questions (3 seeds); open-domain router calibration uses 64 disjoint `WikiText-2` training passages.
+
+| Configuration | WikiText-2 PPL ↓ | ARC-Easy Acc (%) ↑ | Unseen Phys ID Acc (%) ↑ | Physical KV Memory / Refresh |
+| :--- | :---: | :---: | :---: | :---: |
+| Frozen Base *(text-only / masked ref.)* | `22.99` | `55.33` | — | — |
+| CMP Unrouted (`24L`) | $208.48 \pm 59.63$ | $33.11 \pm 2.14$ | `21.67` | $1.0\times$ |
+| CMP + LRP-KV (`24L`, 6-sentence cal.) | $61.74 \pm 38.42$ | $46.56 \pm 7.31$ | `28.00` | $1.0\times$ |
+| CMP + LRP-KV (`24L`, WT2-train cal.) | $27.89 \pm 1.55$ | $53.33 \pm 2.00$ | **`46.25`** | $1.0\times$ |
+| **Late-Layer LRP-KV (`L12–23`, WT2-train cal.)** | **`23.55 ± 0.49`** | **`54.22 ± 2.04`** | `36.25` | **$-50\%$ VRAM / $2.02\times$ faster** |
+
+* **Cache staleness:** LRP-KV reduces mid-generation refresh KL divergence by **$23.3\times\text{–}26.0\times$** over $L_{\text{ctx}} \in [32, 384]$, and by **$38.2\times$** in mixed multi-turn dialogue.
+* **Emergent depth routing:** Without positive router supervision, upper-layer physics-to-English gate selectivity increases from **$141\times$** (`L16–L23`, `0.5B`) to **$1{,}188\times$** (`L18–L27`, `7B`: $0.5944$ vs. $0.0005$).
+
+---
+
+### 3. Unified MuJoCo Dynamics & Real-Time Systems Benchmarks
+
+* **Articulated dynamics (`Pre-RoPE + LRP-KV + Articulated Cayley Encoder`, $1.4\times g$ OOD, 5 seeds):**
+  * `Hopper-v5`: $(3.81 \pm 0.19) \times 10^{-4}$ vs. $(4.64 \pm 0.46) \times 10^{-4}$ for Prefix (Mann-Whitney $p = 0.00397$, Wilcoxon $p = 0.03125$).
+  * `Walker2d-v5`: $0.0051 \pm 0.0005$ vs. $0.0063 \pm 0.0008$ for Prefix (Mann-Whitney $p = 0.01587$, Wilcoxon $p = 0.06250$).
+* **Zero-copy handoff ($N = 4096$):** `0.155 µs` on Tesla T4 ($12.4\times$ faster than DLPack, $437.5\times$ faster than binary H2D, vs. `28.7 ms` JSON serialization); native C++17 OS-contention benchmark averages **`0.028 µs`** (`p99 = 0.200 µs`) with **`0 / 10^6`** torn reads and **`0 / 10^6`** SeqLock retries.
+* **60 Hz real-time pipeline scaling (`A100-SXM4-40GB`, $d=128, K=64, k=32$):**
+
+| Bodies $N$ | SE-PPE Alone (ms) | 0.5B `24L` Pipeline (ms) | 7B Full `28L` Interface (ms) | 7B Late `14L` Interface (ms) | 60 Hz Budget (`16.67 ms`) |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| `64` | `2.28` | `6.11` | `8.53` | `5.68` | Pass |
+| `4,096` | `4.30` | `6.44` (`8.24` clean) | `7.74` | `5.85` | Pass *(Dense EGNN: OOM on 15 GB)* |
+| `8,192` | `7.03` | `7.85` | `8.12` | `7.56` | Pass |
+| `16,384` | `13.29` | **`14.04`** | **`14.53`** | **`13.98`** | Pass *(Dense EGNN: $>240$ GB est.)* |
+
+> **Scope note:** Sequential pipeline times above cover `TBAR + SE-PPE + per-layer KV projection + LRP-KV router` up to KV-cache population and exclude the autoregressive transformer forward pass. Live $O(K)$ cache overwrite takes `4.452 ms` at $L=4096$ (**$71.6\times$** faster than `318.760 ms` causal re-prefill); Late-Layer halves KV-projection latency ($2.02\times$ on `0.5B`; $1.90\times$ KV / $1.88\times$ router on `7B`).
 
 ---
 
@@ -33,41 +123,29 @@ $$S_t \xrightarrow{\text{TBAR (Axis 1)}} \hat{S}_t \xrightarrow{\Phi\text{ (Axis
 
 ```text
 CMP-Architecture/
-├── CMP_Research_Paper.pdf                 # Full manuscript (19 pages)
-├── README.md                              # Documentation and reproduction guide
-├── LICENSE                                # MIT License
-├── .gitignore                             # Build and cache exclusions
-├── requirements.txt                       # Python dependencies
-├── src/
-│   ├── __init__.py                        # Package exports
-│   ├── tbar_stress.cpp                    # Axis 1: 4096 B TBAR, Algorithms 1–2, 10^6 contention test
-│   └── cmp_architecture.py                # Yoshida-4, Cayley Sp(2m,R), PPE, EGNN, Axis 3 GQA KV, Loss
-└── benchmarks/
-    ├── run_systems_and_ablation.py        # Tables 4, 6, 7, 8 and Section 9.3
-    └── run_frozen_qwen_suite.py           # Tables 5, 9, 10 and dual-rate decode latency
+├── tbar/
+│   ├── tbar.hpp                      # Axis 1: Page-aligned SPSC atomic ring & SeqLock guard (C++17)
+│   └── stress_test.cpp               # 10^6 cross-thread contention & torn-read verification harness
+├── cmp/
+│   ├── __init__.py
+│   ├── yoshida.py                    # 4th-order Yoshida symplectic integrator, RK4, Hamiltonian audit
+│   ├── se_ppe.py                     # Axis 2: SE-PPE, CayleySp(2m,R) coupling, ArticulatedCayleyEncoder
+│   └── lrp_kv.py                     # Axis 3: GQA KV adapter, pre-RoPE attention, LRP-KV, Late-Layer CMP
+├── scripts/
+│   └── verify_symplectic.py          # Section 9.8 numerical verification (Yoshida-4 & Cayley defect)
+├── results/
+│   ├── cmp_invention_a100.json       # 7B mechanistic probe, 28L routing profile, 0.5B Late-Layer NLP audit
+│   ├── hopper_v5_exact.json          # Unified MuJoCo Hopper-v5 5-seed evaluation
+│   └── cmp_q1_final_7b_closure.json  # 10-seed Qwen2.5-7B statistical closure & 7B 60 Hz interface timing
+├── requirements.txt
+└── README.md
 ```
 
 ---
 
-## Paper-to-Code Mapping
+## Installation & Verification
 
-| Paper Section / Table | Experiment | Implementation |
-| :--- | :--- | :--- |
-| Section 4.6 | Native C++17 cross-thread OS contention ($10^6$ acquisitions, $N=4096$) | `src/tbar_stress.cpp` |
-| Section 9.3, Figure 4 | Cayley symplectic defect ($d=256$) & 1000-step `float64` Yoshida-4 vs. RK4 | `benchmarks/run_systems_and_ablation.py` |
-| Table 4, Figure 2 | Leakage-free future-state $N$-body ablation ($\Delta T=20$) & `EGNN + Axis 3` | `benchmarks/run_systems_and_ablation.py` |
-| Table 5, Figure 3 | Frozen `Qwen2.5-0.5B` grounding on $N$-body, `Hopper-v5`, and `Walker2d-v5` | `benchmarks/run_frozen_qwen_suite.py` |
-| Table 6, Figure 5a | Fair snapshot handoff latency at $N=4096$ (TBAR vs. DLPack, H2D, Binary, JSON) | `benchmarks/run_systems_and_ablation.py` |
-| Table 7, Figure 5b–c | GPU Sparse PPE + Decoder KV latency & $192\times$ interaction-graph memory scaling | `benchmarks/run_systems_and_ablation.py` |
-| Table 8 | Live $O(K)$ KV-cache refresh vs. $O(L^2)$ causal re-prefill ($L \in \{512..4096\}$) | `benchmarks/run_systems_and_ablation.py` |
-| Table 9 | Mid-generation KV-cache staleness fidelity ($L=46, B=64, K=8$) | `benchmarks/run_frozen_qwen_suite.py` |
-| Table 10 & Sec. 9.4 | Pure-text perplexity preservation & single-token decode latency (`B=1`) | `benchmarks/run_frozen_qwen_suite.py` |
-
----
-
-## Installation and Reproduction
-
-Tested on an **NVIDIA Tesla T4** GPU (CUDA 13.0, PyTorch 2.11, GCC with C++17).
+### 1. Environment Setup
 
 ```bash
 git clone [https://github.com/fDg21G/CMP-Architecture.git](https://github.com/fDg21G/CMP-Architecture.git)
@@ -75,82 +153,94 @@ cd CMP-Architecture
 pip install -r requirements.txt
 ```
 
-### 1. Axis 1: C++17 Cross-Thread Contention Audit (Section 4.6)
+### 2. Native C++17 Lock-Free Contention Audit (Axis 1)
+
+Compiles and executes $10^6$ contested reader acquisitions against a continuous $N=4096$ writer thread, asserting 4096 B page alignment, zero torn reads, and monotonic frame progression:
 
 ```bash
-g++ -O3 -std=c++17 -pthread src/tbar_stress.cpp -o tbar_stress
+g++ -O3 -std=c++17 -pthread tbar/stress_test.cpp -o tbar_stress
 ./tbar_stress
 ```
 
-### 2. Symplectic Checks, Fair Transport, Scaling & Ablation (Tables 4, 6, 7, 8)
+### 3. Symplectic Structure Verification (Section 9.8)
+
+Verifies both $\max \Vert{}M^\top \Omega M - \Omega\Vert{}_\infty$ and $\vert{}\det M - 1\vert{}$ of the Cayley coupling layer ($d=256$, 20 initializations, `float32`) and compares 1000-step `float64` energy drift between Yoshida-4 and RK4:
 
 ```bash
-python benchmarks/run_systems_and_ablation.py
+python scripts/verify_symplectic.py
 ```
 
-### 3. Frozen `Qwen2.5-0.5B`, MuJoCo `v5`, Cache Staleness & Language Preservation (Tables 5, 9, 10)
+### 4. Minimal Usage Example (Axes 2 & 3)
 
-```bash
-python benchmarks/run_frozen_qwen_suite.py
+```python
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from cmp import CMPAdapter, SEPPEEncoder, build_rope_inv_freq, forward_with_cmp, yoshida4_step
+
+device = torch.device("cuda")
+model_id = "Qwen/Qwen2.5-0.5B"
+tok = AutoTokenizer.from_pretrained(model_id)
+llm = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float16).to(device).eval()
+for p in llm.parameters():
+    p.requires_grad = False
+
+cfg = llm.config
+inv_freq = build_rope_inv_freq(cfg.hidden_size // cfg.num_attention_heads, cfg.rope_theta, device)
+
+# Axis 2: Symmetry-aware sparse encoder
+encoder = SEPPEEncoder(d=64, num_slots=8, k_neighbors=16).to(device)
+
+# Axis 3: Depth-Selective Late-Layer CMP (upper half of decoder layers only)
+late_layers = range(cfg.num_hidden_layers // 2, cfg.num_hidden_layers)
+adapter = CMPAdapter(
+    num_layers=cfg.num_hidden_layers,
+    hidden_size=cfg.hidden_size,
+    num_kv_heads=cfg.num_key_value_heads,
+    head_dim=cfg.hidden_size // cfg.num_attention_heads,
+    d_enc=64,
+    active_layers=late_layers,
+    use_router=True,
+).to(device)
+
+# Advance a 32-body system one Yoshida-4 step and ground a frozen LLM forward pass
+q = torch.randn(1, 32, 3, device=device)
+p = torch.randn(1, 32, 3, device=device) * 0.5
+m = torch.ones(1, 32, 1, device=device)
+q, p, pair_force = yoshida4_step(q, p, m, dt=0.02)
+
+slots = encoder(torch.cat([q, p], dim=-1), pair_force)
+kv_phys = adapter.project_kv(slots, dtype=torch.float16)
+
+prompt_ids = tok("Estimate future spatial dispersion decile (0-9): ", return_tensors="pt").input_ids.to(device)
+logits, mean_gate, _ = forward_with_cmp(llm, prompt_ids, inv_freq, kv_phys=kv_phys, routers=adapter.router_map())
 ```
 
 ---
 
-## Summary of Results (NVIDIA Tesla T4)
+## Scope and Known Limitations
 
-### Systems & Symplectic Verification
+In keeping with the manuscript (Section 10), users and reviewers should note the following experimental boundaries:
 
-| Metric | CMP | Comparator / Reference | Notes |
-| :--- | :---: | :---: | :--- |
-| C++17 OS Contention ($N=4096$, $10^6$ reads) | `0.028 µs` mean | `p50: 0.025 µs`, `p99.9: 0.238 µs` | `0` torn reads, `0` retries, `0` monotonicity violations |
-| GPU Snapshot Handoff ($N=4096$, `98,304 B`) | `0.155 µs` | `1.929 µs` (DLPack) / `10.776 µs` (Pinned H2D) | `12.4×` faster than DLPack; `437.5×` vs. Binary+H2D; `28.7 ms` JSON |
-| Interaction-Graph Memory ($N=4096, k=32$) | `1.00 MB` | `192.00 MB` (Dense $N \times N \times 3$) | `192×` memory reduction |
-| Cayley Symplectic Defect ($d=256$, 20 seeds) | `1.67e-6` | $\det M \in [0.999991, 1.000015]$ | Consistent with `float32` round-off |
-| 1000-Step Energy Error (`float64`) | `4.37e-9` (Yoshida-4) | `9.12e-9` (RK4) | `2.1×` lower bounded relative energy error |
-| Live KV-Cache Refresh ($L=4096$, 24L GQA) | `4.452 ms` ($O(K)$) | `318.760 ms` ($O(L^2)$ Re-Prefill) | `71.6×` speedup (`B=1, K=64`) |
-| Cache Staleness Fidelity ($L=46, B=64, K=8$) | `32.81%` (`83.24 ms`) | `34.38%` (`285.94 ms`, Exact) / `9.38%` (Stale) | `3.43×` speedup, `KL = 0.1646` |
-| Pure-Text Perplexity Preservation | `44.62` (Masked) | `3690.23` (Active) / `849.97` ($V=0$) | Exact recovery via `attention_mask[:, :K] = 0` |
-| Autoregressive Decode Latency (`Qwen2.5-0.5B`) | `32.55 ms/tok` | `30.7 tokens/s` (`B=1`) | Dual-rate: 60 Hz sync decoupled from generation |
-
-### Leakage-Free Future-State Prediction (Table 4, $\Delta T = 20$ steps, 5 Seeds)
-
-| Variant | Parameters | ID MSE $\downarrow$ | OOD MSE $\downarrow$ |
-| :--- | :---: | :---: | :---: |
-| CMP (full) | 161,861 | **`0.0250 ± 0.0027`** | `0.5941 ± 0.0668` |
-| CMP without Cayley coupling | 161,861 | `0.0325 ± 0.0079` | `0.6687 ± 0.1244` |
-| CMP without QK-Norm | 161,861 | `0.0327 ± 0.0078` | `0.7002 ± 0.0607` |
-| **EGNN + Axis 3 (KV)** | 159,748 | `0.0315 ± 0.0114` | **`0.2295 ± 0.1484`** |
-
-### Frozen `Qwen2.5-0.5B` Grounding (Table 5, Parameter-Matched: 425K vs. 426K)
-
-| Benchmark | OOD Metric | CMP (425K) | Prefix (426K) | Relative Change |
-| :--- | :--- | :---: | :---: | :---: |
-| $N$-Body, future state | MSE $\downarrow$ | **`0.0131`** | `0.0208` | `37.0%` lower |
-| $N$-Body, future state | Strict Accuracy (%) $\uparrow$ | **`27.29 ± 5.91`** | `24.17 ± 4.74` | `+3.12 pp` |
-| MuJoCo `Hopper-v5` | MSE $\downarrow$ | **`0.0079`** | `0.0091` | `13.2%` lower |
-| MuJoCo `Walker2d-v5` | MSE $\downarrow$ | **`0.0120`** | `0.0144` | `16.7%` lower |
-
----
-
-## Implementation Notes
-
-- **Scope of guarantees:** Symplectic membership ($M \in Sp(2m, \mathbb{R})$) holds locally for the Cayley coupling layer rather than the full encoder. TBAR is reader-side zero-copy and targets an SPSC topology.
-- **Hugging Face `DynamicCache`:** The frozen `Qwen2.5-0.5B` benchmarks in `benchmarks/run_frozen_qwen_suite.py` store physical keys ($\theta = 0$) in standard `DynamicCache` without modifying internal model kernels; text queries therefore remain RoPE-rotated when attending to `past_key_values` (see Section 9.2).
-- **Text-only turns:** Setting physical values to zero ($V = 0$) does not restore base text perplexity because physical keys retain softmax mass; exact zero-degradation requires masking the $K$ physical prefix positions via `attention_mask[:, :K] = 0`.
+* **Small-$N$ accuracy trade-off:** At $N = 64$, a dense EGNN achieves lower OOD MSE than sparse `SE-PPE` ($0.1633$ vs. $0.3872$); `SE-PPE` trades small-graph density for linear scaling into the $N \in [4096, 16{,}384]$ regime where dense message passing exceeds GPU memory.
+* **Domain modularity:** `SE-PPE` targets particle systems ($N$-body); MuJoCo evaluations pair the local Cayley layer and an unchanged Axis 3 (`Pre-RoPE + LRP-KV`) with an articulated-body encoder.
+* **Concurrency & hardware scope:** `TBAR` implements a single-writer/single-reader (SPSC) topology. All dynamical benchmarks are simulated; physical robotic deployment, multi-reader rings, and distributed multi-GPU Barnes-Hut trees ($N > 10^5$) remain future work.
 
 ---
 
 ## Citation
 
+If you build upon this architecture, the `TBAR` concurrency harness, or the `LRP-KV` routing mechanism, please cite:
+
 ```bibtex
-@misc{rharbi2026cmp,
-  title  = {Continuous Memory Projection: Zero-Copy Spatial Grounding of Large Language Models via Symplectic Cross-Attention},
-  author = {Rharbi, Houssam},
-  year   = {2026},
-  note   = {CPGE Al Khansaa, Morocco. Code: [https://github.com/fDg21G/CMP-Architecture](https://github.com/fDg21G/CMP-Architecture)}
+@article{rharbi2026cmp,
+  title   = {Continuous Memory Projection: Zero-Copy Spatial Grounding of Large Language Models via Symplectic Encoding and Logit-Routed KV Injection},
+  author  = {Rharbi, Houssam},
+  journal = {Preprint},
+  year    = {2026},
+  url     = {[https://github.com/fDg21G/CMP-Architecture](https://github.com/fDg21G/CMP-Architecture)}
 }
 ```
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the **MIT License**.
