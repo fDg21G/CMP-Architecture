@@ -1,20 +1,37 @@
 <div align="center">
 
-# Continuous Memory Projection
+# Continuous Memory Projection (CMP)
 
 ### Depth-Selective Logit-Routed KV Grounding for Frozen Language Models
 
 **Houssam Rharbi**  
 *CPGE Al Khansaa, Casablanca, Morocco*
 
-[![Manuscript](https://img.shields.io/badge/Manuscript-PDF-111111?style=flat-square)](Continuous_Memory_Projection.pdf)
-[![License: MIT](https://img.shields.io/badge/License-MIT-333333?style=flat-square)](LICENSE)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-555555?style=flat-square)](requirements.txt)
-[![C++17](https://img.shields.io/badge/TBAR-C%2B%2B17-777777?style=flat-square)](tbar/tbar.hpp)
+[![Paper](https://img.shields.io/badge/Paper-CMP--Architecture.pdf-000000?style=flat-square)](CMP-Architecture.pdf)
+[![Status](https://img.shields.io/badge/Neural%20Networks-Submitted-1A1A1A?style=flat-square)](CMP-Architecture.pdf)
+[![ORCID](https://img.shields.io/badge/ORCID-0009--0007--3327--8016-333333?style=flat-square)](https://orcid.org/0009-0007-3327-8016)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-4D4D4D?style=flat-square)](requirements.txt)
+[![C++17](https://img.shields.io/badge/TBAR-C%2B%2B17-666666?style=flat-square)](tbar/tbar.hpp)
+[![License: MIT](https://img.shields.io/badge/License-MIT-777777?style=flat-square)](LICENSE)
+
+[Overview](#overview) • [Live Showcase](#live-closed-loop-showcase-post-submission-extension) • [Key Findings](#key-scientific-findings) • [Benchmarks](#empirical-summary-nvidia-a100-sxm4-40gb) • [Reproducibility](#reproducibility) • [Citation](#citation)
 
 </div>
 
 ---
+
+## At a Glance
+
+| Axis | Core Mechanism | Headline Result (A100-SXM4-40GB) |
+| :--- | :--- | :--- |
+| **Axis 1 — Systems (`TBAR`)** | Wait-free C++17 SPSC page-aligned triple ring | **`0.0328 µs`** mean handoff · **`0`** torn reads (`24,576` floats/slot) |
+| **Axis 2 — Geometry (`SE-PPE`)** | Multi-head QK-Norm over $O(N \log N)$ Morton graph | **`3.6×`** lower OOD MSE vs. Sparse EGNN (`2.50e-16` `float64` $E(3)$ invariance) |
+| **Axis 3 — Routing (`LRP-KV`)** | Token-adaptive logit shift + late-layer (`L14–27`) KV | **`-48.8%`** params/KV · **`96.5%`** PPL recovery · **`2,592×`** peak gate selectivity |
+| **Real-Time Budget** | Asynchronous dual-rate `Phys2KV` refresh | **`14.81 ms`** (≤ 60 Hz) up to **`N = 8,192`** bodies on `Qwen2.5-7B` |
+
+---
+
+## Overview
 
 Autoregressive language models perceive continuous dynamical systems through a single, lossy channel: tokenization. Flattening a 60 Hz $N$-body phase space $S_t \in \mathbb{R}^{N \times 6}$ into discrete text destroys Euclidean metric topology, breaks numerical causality, and enforces serial latency—a failure mode we term the **Serialization Trap**.
 
@@ -33,6 +50,19 @@ Autoregressive language models perceive continuous dynamical systems through a s
                                                                          │  (Shifts physics logits only)      │
                                                                          └────────────────────────────────────┘
 ```
+
+---
+
+## Live Closed-Loop Showcase *(Post-Submission Extension)*
+
+> **Scope Note:** Closed-loop robotic control is listed as future work in Section 10 of the submitted manuscript ([`CMP-Architecture.pdf`](CMP-Architecture.pdf)). The demonstration below documents an ongoing post-submission validation of **Late-Layer CMP (`L12–23` + `LRP-KV`)** on frozen `Qwen2.5-0.5B` in MuJoCo `FetchReach-v4`:
+> - **Control Accuracy:** **`100.0%`** ID (`3.0 mm` mean error) and **`100.0%`** OOD under `0.70×` actuator gain shift (`2.7 mm` error) vs. `0.0%` (`131–157 mm`) for serialized text-only control.
+> - **Live Gate Selectivity:** **`1,619×`** (`ρ = 0.8439` during physical control vs. `ρ = 0.0005` on English tokens) with active unmasked physical slots.
+> - **Language Preservation:** Held-out English perplexity **`29.55`** (frozen base: `29.97`; unrouted slots: `84.01`).
+
+https://github.com/user-attachments/assets/e4693e95-bd2b-4a7b-bd8a-5e5b50a1dc9b
+
+*Direct video file:* [`cmp_showcase_720p.mp4`](cmp_showcase_720p.mp4)
 
 ---
 
@@ -96,7 +126,8 @@ Autoregressive language models perceive continuous dynamical systems through a s
 
 ```text
 CMP-Architecture/
-├── Continuous_Memory_Projection.pdf     # Complete 17-page manuscript
+├── CMP-Architecture.pdf                 # Complete 17-page manuscript
+├── cmp_showcase_720p.mp4                # Post-submission closed-loop FetchReach showcase (720p)
 ├── cmp/
 │   ├── se_ppe.py                        # Multi-head E(3)-invariant SE-PPE encoder (Linear & Cayley ablation)
 │   ├── spatial_graph.py                 # GPU O(N log N) Morton Z-order sparse force graph
@@ -162,7 +193,7 @@ python experiments/run_lrp_kv_7b.py
 
 ## Scope & Limitations
 
-All dynamics in this repository are simulated; physical robotic hardware and closed-loop control over delayed streams are not evaluated here and remain active directions for future work. `TBAR` currently targets a single-writer/single-reader (SPSC) topology. At 7B scale, CMP's statistically significant OOD advantage over Norm-Matched Prefix (`p = 0.00586`) is established on one physical regime shift ($G = 1.0 \to 1.35$), and the 28-layer routing profile is reported as a single-seed mechanistic observation rather than a controlled causal ablation.
+All dynamics evaluated in the submitted manuscript are simulated; physical robotic hardware is not evaluated here, and closed-loop control over delayed streams remains an active post-submission extension (previewed above). `TBAR` currently targets a single-writer/single-reader (SPSC) topology. At 7B scale, CMP's statistically significant OOD advantage over Norm-Matched Prefix (`p = 0.00586`) is established on one physical regime shift ($G = 1.0 \to 1.35$), and the 28-layer routing profile is reported as a single-seed mechanistic observation rather than a controlled causal ablation.
 
 ---
 
@@ -173,6 +204,7 @@ All dynamics in this repository are simulated; physical robotic hardware and clo
   title   = {Continuous Memory Projection: Depth-Selective Logit-Routed KV Grounding for Frozen Language Models},
   author  = {Rharbi, Houssam},
   year    = {2026},
+  note    = {Submitted to Neural Networks (Elsevier)},
   url     = {[https://github.com/fDg21G/CMP-Architecture](https://github.com/fDg21G/CMP-Architecture)}
 }
 ```
@@ -182,3 +214,4 @@ All dynamics in this repository are simulated; physical robotic hardware and clo
 ## License & Acknowledgments
 
 Released under the [MIT License](LICENSE). All raw experimental JSON logs are archived under `results/` for full auditability. Grateful thanks to the open-source scientific computing community for the foundational tools enabling this work, and enduring gratitude to Marwa for inspiring the journey behind it.
+
